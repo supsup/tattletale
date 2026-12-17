@@ -5,6 +5,7 @@ CLI outcome, so the current unhandled stream failure is an assertion RED, not a 
 """
 import contextlib
 import io
+import os
 import pathlib
 import tempfile
 import unittest
@@ -54,7 +55,8 @@ class Round3CliTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.config])
 
     def assert_clean_stream_failure(self, code):
-        flags = ['fixture', '--config', str(self.config), '--db', str(self.root / 'absent' / 'db')]
+        data = self.root / 'absent'
+        flags = ['fixture', '--config', str(self.config), '--db', str(data / 'db')]
         output, error, observed = io.StringIO(), io.StringIO(), None
         with mock.patch.object(TT.sys, 'argv', flags), mock.patch.dict(TT.os.environ, {}, clear=True), \
                 mock.patch.object(TT, 'Watch') as watch, \
@@ -73,7 +75,19 @@ class Round3CliTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), '')
         watch.return_value.run.assert_called_once_with()
         migration.assert_not_called()
-        self.assertEqual(list(self.root.iterdir()), [self.config])
+
+        # Only the stable lock survives a failed start. Check both directory
+        # levels so a database, pid file, log or snapshot cannot go unnoticed.
+        lock = data / 'tattletale.lock'
+        self.assertCountEqual(self.root.iterdir(), [self.config, data])
+        self.assertFalse(self.config.is_symlink())
+        self.assertEqual(self.config.read_bytes(), b'')
+        self.assertFalse(data.is_symlink())
+        self.assertTrue(data.is_dir())
+        self.assertEqual(list(data.iterdir()), [lock])
+        self.assertFalse(lock.is_symlink())
+        self.assertTrue(lock.is_file())
+        self.assertEqual(lock.read_bytes(), f'{os.getpid()}\n'.encode('ascii'))
 
     def test_control_daily_startup_constructor_refuses_before_files(self):
         self.assert_constructor_refuses_before_files('startup_every', 86400)
