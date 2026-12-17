@@ -3,8 +3,8 @@
 python3 -I tests/test_writer_start.py
 python3 -I tests/test_writer_start.py --java-jar java/build/tattletale.jar
 
-No watcher loop. An existing directory stands in for the database, so even the
-old writer cannot open SQLite. The lock holder is a disposable test process.
+No watcher loop. A directory or a non-database file keeps the writer from
+opening a usable database. The lock holder is a disposable test process.
 """
 import fcntl
 import os
@@ -132,6 +132,34 @@ class StartupTests(unittest.TestCase):
         self.assertIn(str(self.db), result.stdout)
         self.assertRegex(result.stdout, r'notify\s+= False')
         self.assertFalse(self.lock.exists())
+
+    def assert_lock_refusal(self, db, protected):
+        before = protected.read_bytes()
+        result = self.cli('--db', db)
+        self.assertEqual(protected.read_bytes(), before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('tattletale: cannot lock data directory', result.stderr.splitlines())
+
+    def test_refuse_hard_link_without_changing_either_name(self):
+        other = self.root / 'other'
+        # Valid pid text so the content check cannot mask a missing link check.
+        other.write_bytes(b'12345\n')
+        os.link(other, self.lock)
+        self.assert_lock_refusal(self.db, other)
+        self.assertTrue(self.lock.samefile(other))
+
+    def test_refuse_foreign_lock_content(self):
+        self.lock.write_bytes(b'not a pid\n')
+        self.assert_lock_refusal(self.db, self.lock)
+
+    def test_refuse_twenty_digit_lock_content(self):
+        self.lock.write_bytes(b'1' * 20)
+        self.assert_lock_refusal(self.db, self.lock)
+
+    def test_refuse_database_at_lock_path(self):
+        # Valid as a stale lock, invalid as SQLite even on the old writer.
+        self.lock.write_bytes(b'1234567890123456789\n')
+        self.assert_lock_refusal(self.lock, self.lock)
 
 
 if __name__ == '__main__':
