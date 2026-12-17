@@ -178,6 +178,12 @@ python3 python/tattletale.py --version        # prints the version (this is 0.0.
 python3 python/tattletale.py --query "SELECT exe, signer FROM programs WHERE signer = 'adhoc'"
 ```
 
+`--report` counts all listeners ever recorded. Under **EXPOSED open now** it lists
+wildcard listeners marked present in the last recorded state. The report reads
+the database without doing a fresh scan, so that state can be stale. **EXPOSED
+history** groups the other recorded wildcard listeners by the day they were
+last seen (UTC), newest first. Older records may have an unknown date.
+
 `--query` opens the database read-only and accepts a single `SELECT` or `WITH` statement.
 
 ## Terminal HUD (Python only)
