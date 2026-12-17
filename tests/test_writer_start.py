@@ -75,12 +75,17 @@ class StartupTests(unittest.TestCase):
         p.wait(timeout=5)
         old = self.lock.read_text()
         result = self.cli('--db', self.db)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('cannot open database', result.stderr)
-        self.assertNotEqual(self.lock.read_text(), old)
+        self.assertEqual(result.returncode, 1)
+        replacement = self.lock.read_text()
+        self.assertRegex(replacement, r'^[1-9][0-9]{0,18}\n\Z')
+        self.assertNotEqual(replacement, old)
         self.assertEqual(self.lock.stat().st_ino, inode)
         with self.lock.open('r+b') as f:
             fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Both reached the deliberate SQLite refusal. Java reports its child exiting.
+        expected = ('tattletale: database connection unusable; watcher stopped' if JAR else
+                    f'tattletale: cannot open database {self.db}: unable to open database file')
+        self.assertIn(expected, result.stderr.splitlines())
 
     def test_refuse_lock_link_without_writing_its_target(self):
         target = self.root / 'unrelated'
