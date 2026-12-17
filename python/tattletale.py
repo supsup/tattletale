@@ -1907,8 +1907,30 @@ def report(db_path):
     one = lambda sql: conn.execute(sql).fetchone()[0]
     print(f"programs seen: {one('SELECT count(*) FROM programs')}")
     print(f"listeners seen: {one('SELECT count(*) FROM listeners')}")
-    for k, first in conn.execute("SELECT key, first_seen FROM listeners WHERE exposed ORDER BY key"):
-        print(f"  EXPOSED  {k}  (first seen {first})")
+    # One result keeps the two sections consistent across a concurrent scan.
+    # NULL marks a current row. An empty string is an undated historical row.
+    rows = conn.execute("""
+        SELECT key, COALESCE(NULLIF(first_seen, ''), 'unknown') AS first_seen,
+               CASE WHEN present = 1 THEN NULL ELSE COALESCE(last_seen, '') END AS past
+        FROM listeners WHERE exposed = 1
+        ORDER BY past IS NOT NULL, past DESC, key
+    """)
+    print("EXPOSED open now (last recorded state)")
+    row = rows.fetchone()
+    if row is None or row[2] is not None:
+        print("  (none)")
+    while row and row[2] is None:
+        print(f"  {row[0]}  (first seen {row[1]})")
+        row = rows.fetchone()
+    day = None
+    while row:
+        key, first, past = row
+        last = past or "unknown"
+        if day != last[:10]:
+            day = last[:10]
+            print(f"EXPOSED history (last seen {day})")
+        print(f"  {key}  (last seen {last}, first seen {first})")
+        row = rows.fetchone()
     print(f"startup items tracked: {one('SELECT count(*) FROM startup_items')}")
     print(f"process sightings kept: {one('SELECT count(*) FROM sightings')}")
     print(f"credential events kept: {one('SELECT count(*) FROM credential_events')}")

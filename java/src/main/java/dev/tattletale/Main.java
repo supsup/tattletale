@@ -386,8 +386,31 @@ public final class Main {
         try (conn) {
             Watch.OUT.println("programs seen: " + Py.str(conn.scalar("SELECT count(*) FROM programs;")));
             Watch.OUT.println("listeners seen: " + Py.str(conn.scalar("SELECT count(*) FROM listeners;")));
-            for (Map<String, Object> r : conn.query("SELECT key, first_seen FROM listeners WHERE exposed ORDER BY key;"))
-                Watch.OUT.println("  EXPOSED  " + Py.str(r.get("key")) + "  (first seen " + Py.str(r.get("first_seen")) + ")");
+            // One result for both sections. NULL means current, "" means undated history.
+            List<Map<String, Object>> rows = conn.query("""
+                    SELECT key, COALESCE(NULLIF(first_seen, ''), 'unknown') AS first_seen,
+                           CASE WHEN present = 1 THEN NULL ELSE COALESCE(last_seen, '') END AS past
+                    FROM listeners WHERE exposed = 1
+                    ORDER BY past IS NOT NULL, past DESC, key;
+                    """);
+            Watch.OUT.println("EXPOSED open now (last recorded state)");
+            if (rows.isEmpty() || rows.getFirst().get("past") != null) Watch.OUT.println("  (none)");
+            String day = null;
+            for (Map<String, Object> row : rows) {
+                String key = Py.str(row.get("key")), first = Py.str(row.get("first_seen"));
+                if (row.get("past") == null) {
+                    Watch.OUT.println("  " + key + "  (first seen " + first + ")");
+                    continue;
+                }
+                String last = Py.str(row.get("past"));
+                if (last.isEmpty()) last = "unknown";
+                String date = Py.cut(last, 10);
+                if (!date.equals(day)) {
+                    day = date;
+                    Watch.OUT.println("EXPOSED history (last seen " + day + ")");
+                }
+                Watch.OUT.println("  " + key + "  (last seen " + last + ", first seen " + first + ")");
+            }
             Watch.OUT.println("startup items tracked: " + Py.str(conn.scalar("SELECT count(*) FROM startup_items;")));
             Watch.OUT.println("process sightings kept: " + Py.str(conn.scalar("SELECT count(*) FROM sightings;")));
             Watch.OUT.println("credential events kept: " + Py.str(conn.scalar("SELECT count(*) FROM credential_events;")));
