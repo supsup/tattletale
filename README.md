@@ -18,8 +18,10 @@ already have:
 | **Java** (`java/`) | `java -jar java/build/tattletale.jar`, or the native binary `java/build/tattletale` | JDK 25 to build; GraalVM to build the native binary, which then needs nothing |
 
 Both use the same database schema, ordered event contract and compatible dashboard data in
-`data/`, so you can switch between them and keep your history. Only one may run at a time: each refuses to
-start while the other holds `data/tattletale.pid`. The format both follow is written down in
+`data/`, so you can switch between them and keep your history. Run one watcher per data
+directory. Both versions take the same writer lock before opening or migrating the
+database. Stop an older version before switching, as it only uses the pid file.
+Read-only commands can run alongside a watcher. See
 [docs/DATA_FORMAT.md](docs/DATA_FORMAT.md).
 
 ```
@@ -249,8 +251,9 @@ Each setting has one name, usable three ways. Highest priority first:
    `TATTLETALE_KEEP_LOGS=5`
 
 Copy [`tattletale.env.example`](tattletale.env.example) to `tattletale.env` to start; both
-versions read the same file. Unknown names and malformed values are refused with a message, not
-ignored.
+versions read the same file. Use the exact uppercase keys shown there. Both versions
+refuse unknown file keys, including wrong-case names, and an empty effective database
+path. For example, a nonempty `--db` still takes precedence over an empty file value.
 
 | Setting | Default | Meaning |
 |---|---|---|

@@ -159,9 +159,8 @@ public final class Main {
     record Resolved(Map<String, Object> eff, Map<String, String> src, String cfgPath) {}
 
     /**
-     * Effective settings and where each came from. Config-file keys are checked as
-     * TATTLETALE_<NAME> with NAME = the key after the 11-character prefix "TATTLETALE_", the
-     * same rule as the Python version since 0.0.2.
+     * Effective settings and where each came from. File keys must match the
+     * uppercase environment names used by the lookup below.
      */
     static Resolved resolveSettings(Args a) {
         String cfgPath = a.config != null ? a.config
@@ -177,7 +176,8 @@ public final class Main {
             List<String> unknown = new ArrayList<>();
             for (String k : fileVals.keySet()) {
                 if (k.equals("TATTLETALE_CONFIG")) continue;
-                if (!(k.startsWith("TATTLETALE_") && setting(k.substring(11).toLowerCase(java.util.Locale.ROOT)) != null)) unknown.add(k);
+                if (SETTINGS.stream().noneMatch(s -> k.equals("TATTLETALE_" + s.name().toUpperCase(java.util.Locale.ROOT))))
+                    unknown.add(k);
             }
             unknown.sort(Watch::codepointCompare);
             if (!unknown.isEmpty()) throw new Exit("tattletale: " + cfgPath + ": unknown setting(s): " + String.join(", ", unknown));
@@ -203,6 +203,7 @@ public final class Main {
                 src.put(s.name(), "default");
             }
         }
+        if ("".equals(eff.get("db"))) throw new Exit("tattletale: db: expected a non-empty path");
         for (String n : List.of("log", "db", "map")) eff.put(n, Py.expanduser((String) eff.get(n)));
         return new Resolved(eff, src, cfgPath);
     }
@@ -538,6 +539,7 @@ public final class Main {
         System.exit(code);
     }
 
+    @SuppressWarnings("try") // writer lock is held for the lifetime of this scope
     static int run(String[] argv) {
         Args a = parseArgs(argv);
         Resolved r = resolveSettings(a);
@@ -566,15 +568,23 @@ public final class Main {
                 return 0;
             }
             Watch.validatePolling(num(eff.get("process_interval")),num(eff.get("listen_interval")),num(eff.get("startup_interval")));
-            if (r.src().get("db").equals("default")) {
-                List<String> moved = migrateV001(Py.dirname(dbPath));
-                if (moved != null && !moved.isEmpty())
-                    Watch.ERR.println("tattletale: moved the v0.0.1 data into " + Py.dirname(dbPath) + ": " + String.join(", ", moved));
+            try (WriterLock ignored = WriterLock.acquire(dbPath)) {
+                runWriter(r, dbPath);
             }
         } catch (DbException e) {
             throw new Exit("tattletale: " + e.getMessage());
         } catch (IOException e) {
             throw new Exit("tattletale: " + Py.oserror(e, null));
+        }
+        return 0;
+    }
+
+    private static void runWriter(Resolved r, String dbPath) throws IOException, DbException {
+        Map<String, Object> eff = r.eff();
+        if (r.src().get("db").equals("default")) {
+            List<String> moved = migrateV001(Py.dirname(dbPath));
+            if (moved != null && !moved.isEmpty())
+                Watch.ERR.println("tattletale: moved the v0.0.1 data into " + Py.dirname(dbPath) + ": " + String.join(", ", moved));
         }
         double pi = num(eff.get("process_interval"));
         long keep = (Long) eff.get("keep_logs");
@@ -585,14 +595,7 @@ public final class Main {
                 pi, (String) eff.get("map"), (Long) eff.get("retention_days"),
                 (Long) eff.get("sightings_retention_days"), DASHBOARD);
         Signals.install(w::requestStop);
-        try {
-            w.run();
-        } catch (IOException e) {
-            throw new Exit("tattletale: " + Py.oserror(e, null));
-        } catch (DbException e) {
-            throw new Exit("tattletale: " + e.getMessage());
-        }
-        return 0;
+        w.run();
     }
 
     static double num(Object o) {
