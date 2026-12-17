@@ -23,6 +23,7 @@ Both versions default to `<repo>/data/`. Everything in it is machine data and is
 | `tattletale-data.js` | the dashboard's data, rewritten about once a minute, atomically (temp file and rename) |
 | `tattletale.html` | a copy of `dashboard/tattletale.html`, refreshed on start whenever its bytes differ |
 | `tattletale.pid` | the running watcher's pid |
+| `tattletale.lock` | persistent file for the exclusive writer lock, created with mode 0600 |
 | `startup-snapshots/` | saved readable versions: the first 4 MiB of each accepted file, full crontab text; accepted filesystem files are limited to 16 MiB and hashed completely |
 | `tattletale-map.json` | optional; an old mac-watch JSON map, imported once into an empty database, never written |
 
@@ -536,6 +537,17 @@ Unknown names and malformed values are refused, never ignored. Names, types and 
 
 ## The pid file
 
+Both writers first take a nonblocking, exclusive POSIX record lock on
+`tattletale.lock` beside the database. One writer owns the data directory,
+even if two database filenames differ. The lock spans migration, writer
+construction, the watch loop and cleanup. Read-only commands do not take it.
+Stop older versions before upgrading because they use only `tattletale.pid`.
+
+The lock file stays in place. Its decimal pid is diagnostic and can outlive
+the process. The operating system releases the lock when its owner exits,
+including after an abrupt stop. Leave the file in place so each start locks
+the same inode. Reserve the name for this purpose.
+
 `tattletale.pid` sits next to the database and holds the watcher's pid. A start refuses while
 a live Tattletale (either version) holds it, takes over a file whose pid is gone or belongs to
 another program, and removes its own file on a clean stop. Empty or unparseable regular
@@ -544,5 +556,4 @@ Unreadable content, dangling links and
 failed identity observations do not authorize takeover. A complete new PID file is published
 atomically, avoiding a truncate/write gap. The invalid-stale replacement `NOTE` is emitted
 only after successful replacement. A failed replacement preserves the prior bytes, leaves
-`pidFile` unset and emits no replacement note. This adds no interprocess lock protocol:
-run only one watcher per database.
+`pidFile` unset and emits no replacement note.

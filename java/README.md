@@ -6,8 +6,9 @@ ordered event contract and compatible page data objects. It uses the JDK and not
 
 Both versions share one data directory, `<repo>/data/`, one database (schema v1, the same
 `CREATE` statements), one page (`dashboard/tattletale.html`, copied into `data/`) and one
-`tattletale.pid`. Run one of them at a time. The Java version refuses to start while a Python or
-Java tattletale holds the pid file.
+`tattletale.pid`. Each writer holds the [data directory lock](../docs/DATA_FORMAT.md#the-pid-file)
+from before migration through shutdown. Stop older versions that only use the pid file
+before switching.
 
 Both producers write generated dashboard data with `formatVersion: 2`, while SQLite schema
 1 and the producer version string remain independent and unchanged by this format update.

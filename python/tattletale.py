@@ -45,6 +45,7 @@ import contextlib
 import copy
 import difflib
 import errno
+import fcntl
 import queue
 import re
 import shutil
@@ -1876,8 +1877,8 @@ def resolve_settings(args):
     file_vals = {}
     if os.path.exists(os.path.expanduser(cfg_path)):
         file_vals = parse_env_file(os.path.expanduser(cfg_path))
-        unknown = sorted(k for k in file_vals if k != "TATTLETALE_CONFIG"
-                         and not (k.startswith("TATTLETALE_") and k[len("TATTLETALE_"):].lower() in SETTINGS))
+        allowed = {"TATTLETALE_" + name.upper() for name in SETTINGS}
+        unknown = sorted(file_vals.keys() - allowed - {"TATTLETALE_CONFIG"})
         if unknown:
             sys.exit(f"tattletale: {cfg_path}: unknown setting(s): {', '.join(unknown)}")
     elif args.config:
@@ -1894,6 +1895,8 @@ def resolve_settings(args):
             eff[name], src[name] = convert(name, kind, file_vals[key]), "config"
         else:
             eff[name], src[name] = default, "default"
+    if not eff["db"]:
+        sys.exit("tattletale: db: expected a non-empty path")
     for name in ("log", "db", "map"):
         eff[name] = os.path.expanduser(eff[name])
     return eff, src, cfg_path
@@ -2676,6 +2679,48 @@ def migrate_v001(data_dir):
     return moved
 
 
+@contextlib.contextmanager
+def writer_lock(db_path):
+    """Hold a POSIX record lock through migration, startup, the loop and cleanup.
+
+    Never replace or unlink this inode. The pid file is published separately.
+    """
+    directory = os.path.dirname(os.path.abspath(db_path))
+    path = os.path.join(directory, "tattletale.lock")
+    fd = None
+    try:
+        try:
+            os.makedirs(directory, exist_ok=True)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("invalid lock file")
+            try:
+                fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                owner = os.pread(fd, 32, 0).strip()
+                if owner.isdigit() and len(owner) <= 19:
+                    sys.exit(f"tattletale: watcher lock held by pid {owner.decode('ascii')}")
+                sys.exit("tattletale: watcher lock held by another process")
+            # Never truncate unrelated data occupying this reserved name.
+            if os.path.exists(db_path) and os.path.samefile(path, db_path):
+                raise OSError("database is the lock file")
+            if not re.fullmatch(rb"(?:[0-9]{1,19}\n?)?", os.pread(fd, 32, 0)):
+                raise OSError("unexpected lock file content")
+            pid = f"{os.getpid()}\n".encode("ascii")
+            os.ftruncate(fd, 0)
+            if os.pwrite(fd, pid, 0) != len(pid):
+                raise OSError("short lock file write")
+        except OSError:
+            raise SystemExit("tattletale: cannot lock data directory") from None
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Watch for credential prompts, new listeners, new programs and startup changes.")
     ap.add_argument("--config", help="settings file (default: tattletale.env at the repository root)")
@@ -2732,6 +2777,11 @@ def main():
         validate_polling_intervals(eff["process_interval"], eff["listen_interval"], eff["startup_interval"])
     except ValueError as error:
         ap.error(str(error))
+    with writer_lock(eff["db"]):
+        run_writer(eff, src)
+
+
+def run_writer(eff, src):
     if src["db"] == "default":
         moved = migrate_v001(os.path.dirname(eff["db"]))
         if moved:
